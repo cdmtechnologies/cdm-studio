@@ -73,7 +73,7 @@ Deno.serve(async (req) => {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: MODEL, max_tokens: mode === 'explain' || mode === 'prompt' ? 1800 : 1000, system: tutorSystem(mode, lesson), messages }),
+      body: JSON.stringify({ model: MODEL, max_tokens: mode === 'explain' || mode === 'prompt' ? 1800 : 1000, system: [{ type: 'text', text: tutorSystem(mode, lesson), cache_control: { type: 'ephemeral' } }], messages }),
       signal: AbortSignal.timeout(60_000),
     })
     const j = await r.json().catch(() => ({}))
