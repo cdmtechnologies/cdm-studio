@@ -6,7 +6,7 @@ import { aiOff, aiOffResponse } from './ai_switch.ts'
 //   { mode: 'prompt', message, category? }                     turns an idea into a strong, ready-to-use prompt (prompt bank)
 // Answers { reply, mode, charged, credits, free_left }. Each call uses one of the day's free tutor questions, or credits.
 //
-// Secrets: ANTHROPIC_API_KEY. Optional: STUDIO_TUTOR_MODEL (default claude-haiku-5-5).
+// Secrets: ANTHROPIC_API_KEY, SECURITY_INGEST_KEY. Optional: STUDIO_TUTOR_MODEL (default claude-haiku-5-5).
 // Lesson details come from the lesson_meta table (refresh it with node scripts/lesson-meta.mjs). Deploy with "Verify JWT" ON.
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { cleanHistory, tutorSystem } from './lib.ts'
@@ -18,16 +18,33 @@ const MODEL = Deno.env.get('STUDIO_TUTOR_MODEL') ?? 'claude-haiku-5-5'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 type Meta = { track: string; title: string; kind: string; task: string | null; practice: string | null; hint: string | null; body: string }
 
+// Reports security-relevant events to CDM Partners. Never blocks or slows this function if Partners is unreachable.
+const INGEST = 'https://uopvnuzjktebdsavwgbn.supabase.co/functions/v1/security-ingest'
+const INGEST_KEY = Deno.env.get('SECURITY_INGEST_KEY') ?? ''
+function report(event_type: string, req: Request, status: number) {
+  if (!INGEST_KEY) return
+  fetch(INGEST, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-ingest-key': INGEST_KEY },
+    body: JSON.stringify({
+      app_id: 'cdmstudio', event_type, status_returned: status,
+      method: req.method, path: new URL(req.url).pathname,
+      user_agent_raw: (req.headers.get('user-agent') || '').slice(0, 300),
+    }),
+    signal: AbortSignal.timeout(2000),
+  }).catch(() => {})
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
-  if (await aiOff('cdmstudio')) return aiOffResponse(cors)
+  if (await aiOff('cdmstudio')) { report('ai_disabled_call', req, 200); return aiOffResponse(cors) }
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
   const url = Deno.env.get('SUPABASE_URL')!
   const db = createClient(url, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } }, auth: { persistSession: false } })
   const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
   try {
     const { data: { user } } = await db.auth.getUser()
-    if (!user) return json({ error: 'Please sign in again.' }, 401)
+    if (!user) { report('unauthorized_call', req, 401); return json({ error: 'Please sign in again.' }, 401) }
     const b = await req.json().catch(() => ({}))
     const mode = b.mode === 'practice' || b.mode === 'explain' || b.mode === 'prompt' ? b.mode : 'help'
     const message = typeof b.message === 'string' ? b.message.replace(/\u0000/g, '').trim().slice(0, 2000) : ''
