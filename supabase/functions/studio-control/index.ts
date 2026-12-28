@@ -91,6 +91,45 @@ const ACTIONS: Record<string, { partners?: boolean; run: (a: Admin, b: Record<st
       return { hidden }
     },
   },
+  // AI chat handoffs: a learner in the AI tutor asked for a person (studio-tutor's "Talk to a human"
+  // button), shown in CDM Partners > Inbox, replied to from there.
+  chat_handoffs: {
+    partners: true,
+    run: async (a, b) => {
+      const status = typeof b.status === 'string' ? b.status.slice(0, 20) : null
+      const { data, error } = await a.rpc('cdm_control_chat_handoffs', { p_status: status })
+      if (error) throw new Error(error.message)
+      const rows = (data ?? []) as { id: string; user_id: string }[]
+      const emails: Record<string, string> = {}
+      for (const id of [...new Set(rows.map((r) => r.user_id))]) {
+        const { data: u } = await a.auth.admin.getUserById(id)
+        if (u?.user?.email) emails[id] = u.user.email
+      }
+      return rows.map((r) => ({ ...r, user_email: emails[r.user_id] ?? null }))
+    },
+  },
+  chat_thread: {
+    partners: true,
+    run: async (a, b) => {
+      const session = String(b.session ?? b.id ?? '')
+      if (!UUID.test(session)) throw new Error('Pick a chat first')
+      const { data, error } = await a.rpc('cdm_control_chat_thread', { p_session: session })
+      if (error) throw new Error(error.message)
+      return data
+    },
+  },
+  chat_reply: {
+    partners: true,
+    run: async (a, b, w) => {
+      const session = String(b.session ?? b.id ?? '')
+      const text = String(b.body ?? '').slice(0, 4000)
+      if (!UUID.test(session) || !text.trim()) throw new Error('Nothing to send')
+      const { data, error } = await a.rpc('cdm_control_chat_reply', { p_session: session, p_body: text })
+      if (error) throw new Error(error.message)
+      await log(a, w, 'chat reply', session, {})
+      return data
+    },
+  },
 }
 
 Deno.serve(async (req) => {
